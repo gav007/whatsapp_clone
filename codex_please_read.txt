@@ -1,0 +1,86 @@
+The Core Problem: How to Link Accounts
+Right now it sounds like contacts are just "all other verified users" which is not a real social graph. What you want is a mutual contact system driven by a unique user handle — think of it like a username tag (e.g. @gavdev or a short alphanumeric ID like PLX-4821).
+Here's how that works in practice:
+Each user gets a unique ID tag on registration — something like a pulse_id stored in the users table/JSON. This could be auto-generated (e.g. PL-A3F9X2) or user-chosen like a username. This is the thing you share with someone instead of a phone number. You go "add me on PulseLink, my tag is PL-A3F9X2" and they punch it in.
+Contact requests become a two-step thing — you search a tag, send a request, they accept. Only then do you both appear in each other's contact list. This mirrors WhatsApp's phone number system but with your own ID system instead.
+
+Detailed Implementation Plan
+Phase 1 — Data Layer (The Foundation)
+User schema changes — each user record needs these new fields added:
+
+pulse_id — unique 8-character alphanumeric tag, auto-generated on registration, shown on the profile screen so users can share it
+display_name — separate from the login email, the name shown in chats
+avatar_color — a hex color for their initials-based avatar (since we're not doing profile photos yet, initials in a colored circle like WhatsApp does)
+last_seen — timestamp updated on every API call, used for the "last seen" indicator
+
+Contacts table/structure — this is the big one. Right now contacts are implicit. You need an explicit contacts structure with these fields:
+
+requester_id — the pulse_id of who sent the request
+recipient_id — the pulse_id of who received it
+status — either pending, accepted, or blocked
+created_at and accepted_at timestamps
+
+This means contacts.php stops returning "everyone else" and instead returns only accepted mutual connections.
+Messages — mostly fine but need a read_at timestamp per message per recipient, which powers the tick system (one grey tick = sent, two grey ticks = delivered, two blue ticks = read). Also needs a deleted_for field for the "delete for me" feature.
+
+Phase 2 — New API Endpoints
+You'll need several new endpoints built in PHP:
+api/find_user.php — takes a pulse_id query param, returns basic public profile (display name, pulse_id, initials color). No email exposed. This is what the "Add Contact" search uses.
+api/contact_request.php — POST to send a contact request to a pulse_id. Checks the target exists, checks you're not already connected, creates a pending contact record.
+api/contact_respond.php — POST with request_id and action (accept or decline). Updates the contact status. When accepted, both users now see each other in contacts.
+api/contact_requests.php — GET to fetch your pending incoming requests. This feeds a notification badge on the UI.
+api/read_receipt.php — POST when a user opens a conversation, marks all messages in that thread as read. This triggers the blue ticks on the sender's side.
+api/profile.php — GET/POST for your own profile — change display name, see your pulse_id.
+
+Phase 3 — UI Revamp (Yellow & Black)
+This is going to look sharp. The design language is:
+Colour palette:
+
+Background: #0a0a0a (near black, not pure black — easier on eyes)
+Surface/cards: #111111 and #1a1a1a for layering
+Primary accent: #FFD000 (a strong amber-yellow, like a Snapchat/Bumble energy)
+Secondary accent: #FFA500 for hover states and highlights
+Text primary: #FFFFFF
+Text secondary: #888888
+Sent message bubble: #FFD000 with #000000 text
+Received message bubble: #1e1e1e with #FFFFFF text
+Online indicator: #00E676 (green dot)
+
+Layout structure — three-column on desktop, single-panel on mobile with slide transitions:
+The left sidebar holds the contact/conversation list. Each entry shows the contact's initials avatar (coloured circle), display name, last message preview truncated to one line, timestamp right-aligned, and an unread count badge in yellow if there are unread messages.
+The top of the sidebar has a search bar to filter existing contacts, and a + button that opens the "Add by Pulse ID" modal.
+The main chat panel has a header with the contact's name and last seen time, the message history below it, and a composer bar at the bottom with attachment button, text input, and send button. Sent messages sit right-aligned in yellow bubbles. Received sit left-aligned in dark grey bubbles. Timestamps sit below each bubble in small muted text. Ticks appear on sent messages.
+The "Add Contact" flow is a modal/drawer that slides up: type in a Pulse ID, it live-searches as you type (debounced 400ms), shows the user's display name and initials if found, then a "Send Request" button.
+A notification dot on a bell icon or a "Requests" tab in the sidebar shows pending incoming contact requests, each with Accept/Decline buttons.
+
+Phase 4 — Real-Time Feel Improvements
+The current 2.5s polling is fine as a base but can be made smarter:
+Adaptive polling — when the tab is in focus and a conversation is open, poll every 2s. When the tab is blurred (user switched away), drop to every 10s to save resources. Use the Page Visibility API for this (document.addEventListener('visibilitychange', ...)).
+Optimistic UI for sending — when you hit send, the message appears in the bubble immediately with a single grey clock icon, then updates to ticks once the API confirms. This makes it feel instant even on a slow connection.
+Unread badge on browser tab — update document.title to show (3) PulseLink when there are unread messages, mimicking what WhatsApp Web does.
+
+Phase 5 — Profile & Settings Screen
+A simple slide-in settings panel accessible from a gear/profile icon:
+
+Shows your display name (editable inline)
+Shows your Pulse ID in a styled box with a one-click copy button (this is the thing you share with people)
+Shows your email (read-only)
+Logout button at the bottom in red
+
+
+Phase 6 — Storage Backend Decision
+The current file vs MySQL ambiguity is a real problem for a multi-user app. The recommendation here is to commit to MySQL fully and remove the file fallback, because:
+File storage breaks the moment two PHP processes try to write simultaneously — you'll get corrupted JSON. MySQL handles concurrency properly. For a messenger this matters a lot.
+The migration plan is: define a clean SQL schema for users, contacts, and messages tables, write a migrate.php one-time script that reads the existing JSON files and inserts them into MySQL, then strip the file fallback from bootstrap.php entirely and throw a clear error if MySQL isn't configured rather than silently falling back.
+
+Suggested Build Order
+If you're tackling this yourself or want to hand it off clearly, the order that makes most sense is:
+
+MySQL schema + migration script first — get the data layer solid
+Add pulse_id to registration and the find/request/respond API endpoints
+Rebuild the UI shell in yellow/black (sidebar + chat panel, static first)
+Wire the new contact system into the UI (add by ID, requests inbox)
+Wire messaging with read receipts and optimistic sending
+Adaptive polling and tab notifications
+Profile/settings screen
+End-to-end smoke test rewrite to cover the new flows

@@ -1,0 +1,16 @@
+# OS/editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# Runtime/local storage
+storage/db_config.php
+storage/mail_outbox.log
+storage/uploads/
+storage/*.json
+
+# Optional local env files
+.env
+.env.*
+!.env.example
